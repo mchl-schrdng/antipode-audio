@@ -2,10 +2,10 @@
   <img src="assets/brand/github-cover.svg" alt="Antipode — sound, on the other side of words" width="100%">
 </p>
 
-<h3 align="center">Sound creation for AI coding agents.</h3>
+<h3 align="center">Local MCP sound creation with editable JSON recipes.</h3>
 
 <p align="center">
-  An instrument inside your agent. Deterministic procedural DSP on your disk.<br>
+  A local MCP instrument inside your agent. Deterministic procedural DSP and editable JSON recipes on your disk.<br>
   <strong>Zero sample libraries · Zero model weights · 100% local</strong>
 </p>
 
@@ -28,27 +28,29 @@
 
 ---
 
-Describe a texture, a UI gesture, or a cinematic atmosphere. Your coding agent composes a declarative JSON recipe; **Antipode** synthesizes it locally into a 48 kHz PCM16 WAV, analyzes its spectral and spatial profile, and refines it iteratively.
+Describe a texture, a UI gesture, or a cinematic atmosphere. Your coding agent produces sounds through a local MCP server (`antipode-mcp`), iterates on them through an editable declarative JSON recipe, synthesizes 48 kHz PCM16 WAVs locally, and checks each revision with sample-level audio analysis.
 
 > *"A low, slowly breathing A1 drone. Brittle glass gliding from A4 to E5 while panning left to right. A distant metallic impact dissolving into dark stereo reverb. Ten seconds."*
 
 ```text
-Your brief ──► Coding Agent ──► Local MCP (stdio) ──► Procedural DSP ──► 48 kHz WAV + Spectral Report
+Your brief ──► Coding Agent (LLM) ──► Local MCP (antipode-mcp) ──► Editable JSON Recipe ──► 48 kHz WAV + Measurements
+                       ▲                                                                                │
+                       └───────────────────────────── iterative refinement ─────────────────────────────┘
 ```
 
 ---
 
 ## Create your first sound
 
-Ask your agent for a sound, for example “a low pulse with a metallic attack that decays over half a second.” It can write a recipe and render the result into your audio workspace. To try the command line, install [uv](https://docs.astral.sh/uv/getting-started/installation/) and run the following in a new project directory.
+Ask your agent for a sound, for example “a low pulse with a metallic attack that decays over half a second.” It produces a sound via MCP, keeps the parameters in an editable JSON recipe, and refines it on request. To try the command line, install [uv](https://docs.astral.sh/uv/getting-started/installation/) and run the following in a new project directory.
 
 ```sh
 git clone --depth 1 https://github.com/mchl-schrdng/antipode-audio.git
 cd antipode-audio
-uv run --locked antipode --workspace ./audio render examples/recipes/glass-orbit.json my-first-sound.wav
+uv run --locked antipode --workspace ./audio render examples/recipes/glass-orbit.json my-first-sound.wav --save-recipe
 ```
 
-Open `./audio/my-first-sound.wav` to listen. Change a layer's pitch, envelope or stereo position in a copy of the recipe, then choose a new output filename for your next render.
+Open `./audio/my-first-sound.wav` to listen, and inspect `./audio/my-first-sound.json`. Change a layer's pitch, envelope, stereo motion, or master effects in the JSON, then render to a new output filename.
 
 | Recipe | Sound |
 | --- | --- |
@@ -94,15 +96,15 @@ See the **[Agent Integration Guide](docs/integrations.md)** for native Antigravi
 
 ### 1. MCP Tools
 
-Antipode runs as a local `stdio` process (`antipode-mcp`) with no daemon, API key, or network activity. All outputs are written atomically to the workspace (`~/.antipode/audio` by default) and existing files are never overwritten.
+Antipode runs as a local `stdio` process (`antipode-mcp`) with no daemon, API key, or network activity. All outputs (`.wav` renders and optional `<stem>.json` recipe sidecars) are written atomically to the workspace (`~/.antipode/audio` by default) and existing files are never overwritten.
 
 | Tool | Role |
 | :--- | :--- |
 | `list_presets` | Discover the 16 built-in procedural synthesis voices |
-| `generate_sound` | Render a single mono voice by frequency (`20–8000 Hz`) or scientific pitch (`E0–B8`) |
-| `render_recipe` | Mix up to 16 procedural layers, animate their controls, or render a named family member |
-| `process_audio` | Apply high-pass/low-pass filtering, gain, fades, reversal & peak normalization to an existing WAV |
-| `analyze_audio` | Measure peak/RMS dBFS, transient peak time, AC spectral centroid (Hz), stereo balance & clipping |
+| `generate_sound` | Render a single mono voice by frequency (`20–8000 Hz`) or scientific pitch (`E0–B8`) and return an equivalent starter editable `recipe` JSON |
+| `render_recipe` | Mix up to 16 preset or material layers, automate controls, render a sound family `member`, apply declarative master shaping (`highpass_hz`/`lowpass_hz`, `spectral_tilt_db`, `drive`, stereo `delay`, `reverb`, Paulstretch `stretch`/`stretch_window` up to `300 s`, curved master fades), and optionally save the resolved `<stem>.json` recipe (`save_recipe=True`) |
+| `process_audio` | Post-process an existing workspace WAV with reversal, Paulstretch (`1–32×`), filtering and spectral tilt (`−18` to `+18 dB/decade`), gain, curved fades (`linear`, `cosine`, `exponential`), and peak normalization (up to `300 s`) |
+| `analyze_audio` | Measure peak/RMS dBFS, transient peak time, AC spectral centroid (Hz), stereo balance, and clipping |
 
 ### 2. Sixteen Procedural Voices (4 × 4 Matrix)
 
@@ -127,11 +129,13 @@ Antipode runs as a local `stdio` process (`antipode-mcp`) with no daemon, API ke
 
 ### 3. Declarative Sound Recipes
 
+Every sound stays modifiable as plain JSON. `generate_sound` returns a starter recipe you can edit immediately, and `render_recipe(..., save_recipe=True)` saves `<stem>.json` alongside `<stem>.wav` so you or your agent can adjust any layer, automation curve, or master effect cleanly without starting over.
+
 Ask for “the same plate struck, rubbed, then struck while held.” A material layer models the resonances of metal, glass or wood. Keep its pitch, switch its contact gesture, then increase `damping` to hear the ringing die away sooner.
 
 For “open the filter, snap it shut, then bring it back in three waves,” give the layer a curve of cutoff frequencies over time. Each point can be edited independently. For a set of related cues, keep their sound in one base recipe and write a different sequence of events for each member. [Recipe format and examples](skills/antipode/references/recipes.md)
 
-The following ordinary recipe combines two preset layers with pitch and pan movement, delay and reverb.
+The following recipe combines two preset layers with pitch and pan movement, spectral tilt, delay, reverb, and an exponential master fade curve.
 
 ```json
 {
@@ -164,12 +168,14 @@ The following ordinary recipe combines two preset layers with pitch and pan move
   "effects": {
     "highpass_hz": 30,
     "lowpass_hz": 8000,
+    "spectral_tilt_db": -2,
     "drive": 1.2,
     "delay_seconds": 0.375,
     "delay_feedback": 0.35,
     "delay_mix": 0.15,
     "reverb_seconds": 2.4,
-    "reverb_mix": 0.35
+    "reverb_mix": 0.35,
+    "fade_curve": "exponential"
   }
 }
 ```
@@ -182,17 +188,17 @@ The following ordinary recipe combines two preset layers with pitch and pan move
 git clone https://github.com/mchl-schrdng/antipode-audio.git
 cd antipode-audio
 
-# Generate a single voice by scientific pitch or frequency
+# Generate a single voice by scientific pitch or frequency (also prints a starter recipe JSON)
 uv run --locked antipode --workspace ./my-sounds generate ui-chime.wav --preset glass --note A4 --duration 1.5
 
-# Render a multi-layer stereo recipe
-uv run --locked antipode --workspace ./my-sounds render examples/recipes/event-horizon.json event-horizon.wav
+# Render a multi-layer stereo recipe and save an editable <stem>.json sidecar
+uv run --locked antipode --workspace ./my-sounds render examples/recipes/event-horizon.json event-horizon.wav --save-recipe
 
-# Render the confirmation cue from a shared sound family
-uv run --locked antipode --workspace ./my-sounds render examples/recipes/signal-box.family.json confirm.wav --member confirm
+# Render the confirmation cue from a shared sound family and save its resolved standalone recipe
+uv run --locked antipode --workspace ./my-sounds render examples/recipes/signal-box.family.json confirm.wav --member confirm --save-recipe
 
-# Filter and normalize an existing WAV without overwriting the source
-uv run --locked antipode --workspace ./my-sounds process event-horizon.wav dark-horizon.wav --lowpass-hz 1200 --normalize-db -3
+# Post-process an existing WAV (Paulstretch, tilt, filter, curved fades, normalize) without overwriting the source
+uv run --locked antipode --workspace ./my-sounds process event-horizon.wav dark-horizon.wav --stretch 4 --stretch-window 0.35 --spectral-tilt-db -3 --lowpass-hz 4800 --fade-in 2 --fade-out 3 --fade-curve exponential --normalize-db -3
 
 # Inspect level, transient timing, spectral centroid and stereo balance
 uv run --locked antipode --workspace ./my-sounds analyze dark-horizon.wav
@@ -206,9 +212,9 @@ Every push and pull request is verified across **Linux (Python 3.11 & 3.12)**, *
 
 | Check | Scope |
 | :--- | :--- |
-| **DSP & Synthesis** (`test_engine.py`, `test_composition.py`) | Stereo envelopes and spectral centroids of the three example recipes, exponential glides, constant-power panning, per-layer & multi-rate filtering, DC-free spectral centroid, concurrent atomic writes |
-| **Path & Format Safety** (`test_engine.py`) | Workspace confinement, symlink/traversal rejection, Windows drive/ADS rejection, malformed RIFF/WAV handling |
-| **Transports** (`test_cli.py`, `test_mcp.py`, `test_integrations.py`) | CLI commands, real `stdio` MCP subprocesses (modern & legacy negotiation), offline plugin manifest launches |
+| **DSP, Recipes & Synthesis** (`test_engine.py`, `test_composition.py`, `test_materials.py`, `test_motion.py`, `test_families.py`, `test_stretch.py`) | Reference recipe envelopes and spectral centroids, starter recipes, physical materials & gestures, breakpoint automation, sound families, Paulstretch & spectral tilt, declarative master effects, and concurrent atomic WAV + `.json` sidecar writes |
+| **Path & Format Safety** (`test_engine.py`) | Workspace confinement, symlink/traversal rejection, Windows drive/ADS rejection, malformed RIFF/WAV handling, 64 KiB recipe cap |
+| **Transports & Manifests** (`test_cli.py`, `test_mcp.py`, `test_integrations.py`) | CLI commands (`--member`, `--save-recipe`), real `stdio` MCP subprocesses (modern & legacy negotiation), version lock, offline plugin manifest launches |
 | **Reproducible Packaging** (`test_distribution.py`) | Deterministic SHA-256 ZIP bundles for portable Agent Plugins and Antigravity |
 
 Run the full suite locally:

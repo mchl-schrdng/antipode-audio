@@ -6,7 +6,7 @@ from copy import deepcopy
 RECIPE_FIELDS = {"duration", "layers", "peak_db", "seed", "effects"}
 _EVENT_FIELDS = {
     "layer", "start", "duration", "note", "frequency", "note_end", "frequency_end",
-    "level_db", "pan", "pan_end", "fade_in", "fade_out", "gesture",
+    "level_db", "pan", "pan_end", "fade_in", "fade_out", "fade_curve", "gesture",
 }
 
 

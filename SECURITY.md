@@ -9,8 +9,11 @@ provider.
 
 Audio operations accept relative WAV paths within the configured workspace,
 reject traversal and symlinks, bound file size and render duration, and never
-replace an existing output. Complete files are published atomically so two
-processes cannot overwrite the same destination. Use separate filenames per
+replace an existing output. Optional `<stem>.json` recipe sidecars saved via
+`save_recipe=True` enforce the same workspace confinement, symlink rejection,
+64 KiB size cap, and atomic non-overwriting guarantees (and are removed if
+writing the accompanying WAV fails). Complete files are published atomically so
+two processes cannot overwrite the same destination. Use separate filenames per
 agent or variation.
 
 These checks are not an operating-system sandbox. Use a workspace you control,

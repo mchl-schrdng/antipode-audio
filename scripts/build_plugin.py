@@ -57,6 +57,7 @@ FILES = (
     "src/antipode/mcp_server.py",
     "src/antipode/motion.py",
     "src/antipode/recipes.py",
+    "src/antipode/stretch.py",
     "src/antipode/synthesis.py",
     "uv.lock",
 )

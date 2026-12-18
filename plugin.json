@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "antipode",
-  "version": "0.6.0",
-  "description": "Create original sounds with your coding agent: local synthesis, layered stereo recipes, effects and WAV export. No sample library or model download.",
+  "version": "0.7.0",
+  "description": "Local MCP sound synthesis for AI agents: generate, iterate, and sculpt 48 kHz WAV audio through editable declarative JSON recipes. Zero sample libraries or model downloads.",
   "author": {
     "name": "Antipode contributors",
     "url": "https://antipode.quest"
@@ -21,8 +21,8 @@
       "requires_local_executor": true,
       "interface": {
         "displayName": "Antipode",
-        "shortDescription": "Original sound, made locally.",
-        "longDescription": "Create original sounds with your coding agent: local synthesis, layered stereo recipes, effects and WAV export. No sample library or model download.",
+        "shortDescription": "Local MCP sound synthesis with editable JSON recipes.",
+        "longDescription": "Local MCP sound synthesis for AI agents: generate, iterate, and sculpt 48 kHz WAV audio through editable declarative JSON recipes. Zero sample libraries or model downloads.",
         "developerName": "Antipode contributors",
         "category": "Developer Tools",
         "logo": "./assets/brand/icon.svg",

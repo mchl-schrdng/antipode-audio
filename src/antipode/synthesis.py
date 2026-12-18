@@ -23,11 +23,23 @@ PRESETS = {
 }
 
 
-def fade(samples: np.ndarray, rate: int, fade_in: float, fade_out: float) -> None:
+FADE_CURVES = ("linear", "cosine", "exponential")
+
+
+def fade(samples: np.ndarray, rate: int, fade_in: float, fade_out: float, curve: str = "linear") -> None:
+    if curve not in FADE_CURVES:
+        raise ValueError(f"fade_curve must be one of: {', '.join(FADE_CURVES)}.")
     for seconds, at_end in ((fade_in, False), (fade_out, True)):
         count = round(seconds * rate)
         if count:
-            ramp = np.linspace(0, 1, count)[:, None]
+            t = np.linspace(0.0, 1.0, count)
+            if curve == "cosine":
+                ramp = 0.5 - 0.5 * np.cos(np.pi * t)
+            elif curve == "exponential":
+                ramp = t ** (2.2 if at_end else 2.6)
+            else:
+                ramp = t
+            ramp = ramp[:, None]
             if at_end:
                 samples[-count:] *= ramp[::-1]
             else:
@@ -146,23 +158,63 @@ def synthesize(
     return samples / peak if peak else samples
 
 
-def spectral_filter(samples: np.ndarray, highpass: float, lowpass: float, rate: int = SAMPLE_RATE) -> np.ndarray:
-    """Smooth spectral roll-off; padding prevents an end transient wrapping to the start."""
-    size = 1 << (2 * len(samples) - 1).bit_length()
-    frequencies = np.fft.rfftfreq(size, 1 / rate)
-    response = 1 / np.sqrt(1 + (frequencies / lowpass)**8)
+def _spectral_response(frequencies: np.ndarray, highpass: float, lowpass: float, tilt_db: float = 0.0) -> np.ndarray:
+    response = 1.0 / np.sqrt(1.0 + (frequencies / lowpass) ** 8) if lowpass < 20_000 else np.ones_like(frequencies)
     if highpass:
         response *= frequencies**2 / np.sqrt(frequencies**4 + highpass**4)
-    spectrum = np.fft.rfft(samples, n=size, axis=0)
-    return np.fft.irfft(spectrum * response[:, None], n=size, axis=0)[:len(samples)]
+    if tilt_db:
+        pivoted = np.clip(frequencies, 40.0, 16_000.0)
+        response *= 10.0 ** ((tilt_db * np.log10(pivoted / 1000.0)) / 20.0)
+        response[0] = 0.0 if highpass else 1.0
+    return response
+
+
+def spectral_filter(
+    samples: np.ndarray,
+    highpass: float,
+    lowpass: float,
+    rate: int = SAMPLE_RATE,
+    tilt_db: float = 0.0,
+) -> np.ndarray:
+    """Smooth spectral roll-off and optional spectral tilt; blocks long audio to bound RAM."""
+    frames = len(samples)
+    if frames <= 1_440_000:
+        size = 1 << (2 * frames - 1).bit_length()
+        frequencies = np.fft.rfftfreq(size, 1 / rate)
+        response = _spectral_response(frequencies, highpass, lowpass, tilt_db)
+        spectrum = np.fft.rfft(samples, n=size, axis=0)
+        return np.fft.irfft(spectrum * response[:, None], n=size, axis=0)[:frames]
+
+    # Exact zero-phase COLA overlap-add keeps multi-minute stems fast and memory-bounded.
+    block = 65_536
+    hop = block // 2
+    fft_size = block * 2
+    # Periodic Hann window satisfies sum_m w[n - m*hop] == 1.0 identically for 50% overlap.
+    window = 0.5 - 0.5 * np.cos(2.0 * np.pi * np.arange(block, dtype=np.float64) / block)
+    frequencies = np.fft.rfftfreq(fft_size, 1 / rate)
+    response = _spectral_response(frequencies, highpass, lowpass, tilt_db)[:, None]
+
+    padded = np.pad(samples, ((block, block + hop), (0, 0)), mode="constant")
+    num_chunks = (frames + block + hop - 1) // hop
+    output = np.zeros((num_chunks * hop + fft_size, samples.shape[1]), dtype=np.float64)
+    fft_buf = np.zeros((fft_size, samples.shape[1]), dtype=np.float64)
+    for idx in range(num_chunks):
+        start = idx * hop
+        fft_buf.fill(0.0)
+        fft_buf[hop:hop + block] = padded[start:start + block] * window[:, None]
+        filtered = np.fft.irfft(np.fft.rfft(fft_buf, axis=0) * response, n=fft_size, axis=0)
+        output[start:start + fft_size] += filtered
+    origin = block + hop
+    return output[origin:origin + frames]
 
 
 def effects(samples: np.ndarray, options: dict, seed: int) -> np.ndarray:
     """Master chain: spectral shaping, drive, stereo delay, diffused reverb."""
     highpass = options.get("highpass_hz", 0)
     lowpass = options.get("lowpass_hz", 20000)
-    if highpass or lowpass != 20000:
-        samples = spectral_filter(samples, highpass, lowpass)
+    tilt_db = options.get("spectral_tilt_db", 0.0)
+    if highpass or lowpass != 20000 or tilt_db:
+        samples = spectral_filter(samples, highpass, lowpass, tilt_db=tilt_db)
     drive = options.get("drive", 1)
     if drive > 1:
         samples = np.tanh(samples * drive) / np.tanh(drive)

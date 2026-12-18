@@ -19,8 +19,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class ConfigurationTests(unittest.TestCase):
     def test_gemini_extension_reuses_the_bundled_runtime_and_skill(self):
+        from antipode import __version__
+
         manifest = json.loads((ROOT / "gemini-extension.json").read_text())
         project = tomllib.loads((ROOT / "pyproject.toml").read_text())
+        self.assertEqual(__version__, project["project"]["version"])
         self.assertEqual(manifest["name"], "antipode")
         self.assertEqual(manifest["version"], project["project"]["version"])
         self.assertNotIn("contextFileName", manifest)

@@ -1,8 +1,10 @@
+from concurrent.futures import ThreadPoolExecutor
 import copy
 import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -142,6 +144,208 @@ class CompositionTests(unittest.TestCase):
                 # one-bit PCM differences between FFT implementations.
                 rms = np.sqrt(np.mean(samples.reshape(64, -1, 2) ** 2, axis=1))
                 self.assertEqual(np.packbits(np.diff(rms, axis=0) > 0).tobytes().hex(), envelope)
+
+    def test_master_effects_tilt_stretch_and_curved_fades(self):
+        base = {
+            "duration": 0.4,
+            "seed": 19,
+            "peak_db": -6,
+            "layers": [{"preset": "choir", "duration": 0.4, "note": "D3"}],
+        }
+        neutral = self.engine.render_recipe(base, "neutral.wav")
+        dark = self.engine.render_recipe({**base, "effects": {"spectral_tilt_db": -9.0}}, "dark.wav")
+        bright = self.engine.render_recipe({**base, "effects": {"spectral_tilt_db": 9.0}}, "bright.wav")
+        self.assertLess(dark["spectral_centroid_hz"], neutral["spectral_centroid_hz"] * 0.85)
+        self.assertGreater(bright["spectral_centroid_hz"], neutral["spectral_centroid_hz"] * 1.2)
+
+        stretched_recipe = {
+            "duration": 0.5,
+            "seed": 42,
+            "peak_db": -3,
+            "layers": [{"preset": "tone", "duration": 0.5, "note": "A4"}],
+            "effects": {
+                "stretch": 4.0,
+                "stretch_window": 0.2,
+                "spectral_tilt_db": -2.0,
+                "fade_in": 0.5,
+                "fade_out": 0.5,
+                "fade_curve": "exponential",
+            },
+        }
+        snapshot = copy.deepcopy(stretched_recipe)
+        first = self.engine.render_recipe(stretched_recipe, "stretch-a.wav")
+        second = self.engine.render_recipe(stretched_recipe, "stretch-b.wav")
+        other_seed = self.engine.render_recipe({**stretched_recipe, "seed": 99}, "stretch-c.wav")
+        self.assertEqual(stretched_recipe, snapshot)
+        self.assertEqual(first["frames"], 4 * 24000)
+        self.assertEqual(first["channels"], 2)
+        self.assertAlmostEqual(first["peak_dbfs"], -3.0, delta=0.05)
+        self.assertAlmostEqual(first["spectral_centroid_hz"], 440.0, delta=20.0)
+        self.assertEqual((self.engine.workspace / "stretch-a.wav").read_bytes(),
+                         (self.engine.workspace / "stretch-b.wav").read_bytes())
+        self.assertNotEqual((self.engine.workspace / "stretch-a.wav").read_bytes(),
+                            (self.engine.workspace / "stretch-c.wav").read_bytes())
+        self.assertEqual(second["frames"], other_seed["frames"])
+
+        # Compare linear, cosine, and exponential master fade-ins, plus explicit zero fades.
+        tone = {"duration": 1.0, "seed": 3, "peak_db": -6,
+                "layers": [{"preset": "tone", "duration": 1.0, "frequency": 220, "fade_in": 0, "fade_out": 0}]}
+        for curve in ("linear", "cosine", "exponential"):
+            self.engine.render_recipe({**tone, "effects": {"fade_in": 0.5, "fade_out": 0, "fade_curve": curve}}, f"{curve}.wav")
+        early = slice(4000, 8000)
+        rms = {curve: float(np.sqrt(np.mean(self.engine._read(f"{curve}.wav")[0][early] ** 2)))
+               for curve in ("linear", "cosine", "exponential")}
+        self.assertLess(rms["exponential"], rms["cosine"])
+        self.assertLess(rms["cosine"], rms["linear"])
+
+        default_fade = {**tone}
+        no_fade = {**tone, "effects": {"fade_in": 0, "fade_out": 0}}
+        self.engine.render_recipe(default_fade, "default-fade.wav")
+        self.engine.render_recipe(no_fade, "nofade.wav")
+        df_samples, _ = self.engine._read("default-fade.wav")
+        nf_samples, _ = self.engine._read("nofade.wav")
+        # 50–25 ms before the end sits inside default master fade_out (80 ms) but before voice fade_out (20 ms).
+        tail_slice = slice(-2400, -1200)
+        self.assertGreater(float(np.sqrt(np.mean(nf_samples[tail_slice] ** 2))), 0.3)
+        self.assertLess(float(np.sqrt(np.mean(df_samples[tail_slice] ** 2))), 0.2)
+
+    def test_invalid_master_effects_are_rejected_before_writing(self):
+        bad_effects = [
+            None, [], {"spectral_tilt_db": -19}, {"spectral_tilt_db": 19},
+            {"spectral_tilt_db": float("nan")}, {"spectral_tilt_db": True},
+            {"stretch": 0.5}, {"stretch": 33}, {"stretch": True},
+            {"stretch_window": 0.01}, {"stretch_window": 2.5},
+            {"fade_curve": "cubic"}, {"fade_curve": True}, {"fade_curve": 1},
+            {"fade_in": -0.1}, {"fade_out": -0.1}, {"fade_in": True},
+            {"fade_in": 0.3, "fade_out": 0.2},  # exceeds 0.4s recipe duration
+            {"stretch": 2.0, "fade_in": 0.5, "fade_out": 0.4},  # exceeds 0.8s stretched duration
+        ]
+        for fx in bad_effects:
+            with self.subTest(effects=fx), self.assertRaises(ValueError):
+                self.engine.render_recipe({**self.recipe, "effects": fx}, "bad.wav")
+        with self.assertRaisesRegex(ValueError, "300 seconds"):
+            self.engine.render_recipe(
+                {"duration": 20, "layers": [{"preset": "tone", "duration": 0.1}], "effects": {"stretch": 16}},
+                "too-long.wav",
+            )
+        self.assertEqual(list(self.engine.workspace.iterdir()), [])
+
+    def test_save_recipe_sidecar_standalone_family_and_safety(self):
+        # Default save_recipe=False writes no sidecar and omits recipe_path.
+        plain = self.engine.render_recipe(self.recipe, "plain.wav")
+        self.assertNotIn("recipe_path", plain)
+        self.assertFalse((self.engine.workspace / "plain.json").exists())
+
+        # Standalone save_recipe=True in a nested folder writes <stem>.json matching Studio's convention.
+        saved = self.engine.render_recipe(self.recipe, "nested/clip.wav", save_recipe=True)
+        sidecar = self.engine.workspace / "nested/clip.json"
+        self.assertEqual(saved["recipe_path"], str(sidecar))
+        self.assertTrue(sidecar.is_file())
+        loaded = json.loads(sidecar.read_text(encoding="utf-8"))
+        self.assertEqual(loaded, self.recipe)
+        replayed = self.engine.render_recipe(loaded, "nested/replay.wav")
+        self.assertEqual(replayed["recipe_sha256"], saved["recipe_sha256"])
+        self.assertEqual((self.engine.workspace / "nested/clip.wav").read_bytes(),
+                         (self.engine.workspace / "nested/replay.wav").read_bytes())
+
+        # Family member saves the resolved standalone recipe (Studio-compatible, no base/members keys).
+        family = {
+            "base": {
+                "duration": 0.5, "seed": 23, "peak_db": -6,
+                "layers": [{"material": "metal", "gesture": "strike", "damping": 0.3, "note": "D5", "duration": 0.2}],
+                "effects": {"spectral_tilt_db": -2.0, "stretch": 2.0, "fade_curve": "cosine"},
+            },
+            "members": {
+                "confirm": {"events": [{"layer": 0, "duration": 0.15}, {"layer": 0, "start": 0.12, "note": "A5"}]},
+            },
+        }
+        fam_saved = self.engine.render_recipe(family, "confirm.wav", member="confirm", save_recipe=True)
+        fam_sidecar = self.engine.workspace / "confirm.json"
+        self.assertEqual(fam_saved["recipe_path"], str(fam_sidecar))
+        resolved_disk = json.loads(fam_sidecar.read_text(encoding="utf-8"))
+        self.assertNotIn("base", resolved_disk)
+        self.assertNotIn("members", resolved_disk)
+        self.assertLessEqual(set(resolved_disk), {"duration", "layers", "seed", "peak_db", "effects"})
+        fam_replay = self.engine.render_recipe(resolved_disk, "confirm-replay.wav")
+        self.assertEqual(fam_replay["recipe_sha256"], fam_saved["recipe_sha256"])
+        self.assertEqual(fam_replay["frames"], fam_saved["frames"])
+        self.assertEqual((self.engine.workspace / "confirm.wav").read_bytes(),
+                         (self.engine.workspace / "confirm-replay.wav").read_bytes())
+
+        # Non-bool save_recipe is rejected before writing.
+        for bad_flag in (1, "true", None):
+            with self.subTest(save_recipe=bad_flag), self.assertRaises(ValueError):
+                self.engine.render_recipe(self.recipe, "bad-flag.wav", save_recipe=bad_flag)
+        self.assertFalse((self.engine.workspace / "bad-flag.wav").exists())
+        self.assertFalse((self.engine.workspace / "bad-flag.json").exists())
+
+        # Existing sidecar collision rejects without overwriting .json or creating .wav.
+        existing_json = self.engine.workspace / "taken.json"
+        existing_json.write_text('{"keep": true}\n', encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            self.engine.render_recipe(self.recipe, "taken.wav", save_recipe=True)
+        self.assertEqual(existing_json.read_text(encoding="utf-8"), '{"keep": true}\n')
+        self.assertFalse((self.engine.workspace / "taken.wav").exists())
+
+        # Existing WAV collision rejects without creating sidecar or modifying WAV.
+        plain_bytes = (self.engine.workspace / "plain.wav").read_bytes()
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            self.engine.render_recipe(self.recipe, "plain.wav", save_recipe=True)
+        self.assertEqual((self.engine.workspace / "plain.wav").read_bytes(), plain_bytes)
+        self.assertFalse((self.engine.workspace / "plain.json").exists())
+
+        # Failed WAV write leaves no orphan sidecar.
+        with patch.object(self.engine, "_write", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                self.engine.render_recipe(self.recipe, "orphan-check.wav", save_recipe=True)
+        self.assertFalse((self.engine.workspace / "orphan-check.json").exists())
+        self.assertFalse((self.engine.workspace / "orphan-check.wav").exists())
+
+        # Oversized recipe (> 64 KiB serialized) rejected before writing anything.
+        big_points = [[round(i * 0.005, 6), round(-30 + i * 0.4, 3)] for i in range(64)]
+        huge_recipe = {
+            "duration": 1.0,
+            "layers": [
+                {
+                    "preset": "tone", "duration": 1.0,
+                    "automation": {"level_db": big_points, "pan": [[p[0], 0.0] for p in big_points],
+                                   "lowpass_hz": [[p[0], 2000.0] for p in big_points]},
+                }
+                for _ in range(16)
+            ],
+        }
+        with self.assertRaisesRegex(ValueError, "64 KiB"):
+            self.engine.render_recipe(huge_recipe, "huge.wav", save_recipe=True)
+        self.assertFalse((self.engine.workspace / "huge.json").exists())
+        self.assertFalse((self.engine.workspace / "huge.wav").exists())
+
+        # Concurrent save_recipe writers publish once cleanly with no temp leftovers.
+        def write_shared(seed):
+            try:
+                self.engine.render_recipe({**self.recipe, "seed": seed}, "concurrent.wav", save_recipe=True)
+                return True
+            except ValueError as error:
+                self.assertIn("already exists", str(error))
+                return False
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            winners = list(executor.map(write_shared, [10, 20]))
+        self.assertEqual(sum(winners), 1)
+        self.assertTrue((self.engine.workspace / "concurrent.wav").is_file())
+        self.assertTrue((self.engine.workspace / "concurrent.json").is_file())
+        self.assertEqual([p for p in self.engine.workspace.glob("*.tmp")], [])
+
+        # Symlink at sidecar path (including dangling symlink) is rejected without creating WAV.
+        outside_target = Path(self.directory.name) / "outside-secret.json"
+        link_sidecar = self.engine.workspace / "sym.json"
+        try:
+            link_sidecar.symlink_to(outside_target)
+        except (OSError, NotImplementedError):
+            self.skipTest("Creating symlinks is unavailable on this host.")
+        with self.assertRaisesRegex(ValueError, "Symbolic links"):
+            self.engine.render_recipe(self.recipe, "sym.wav", save_recipe=True)
+        self.assertFalse((self.engine.workspace / "sym.wav").exists())
+        self.assertFalse(outside_target.exists())
 
 
 if __name__ == "__main__":

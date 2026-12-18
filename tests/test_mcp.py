@@ -1,4 +1,5 @@
 import asyncio
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -27,6 +28,8 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
                     generated = await client.call_tool("generate_sound", {"output": "mcp.wav", "duration": 0.1})
                     self.assertFalse(generated.is_error, generated.content)
                     self.assertEqual(generated.structured_content["frames"], 4800)
+                    starter_recipe = generated.structured_content["recipe"]
+                    self.assertEqual(starter_recipe["layers"][0]["preset"], "chime")
                     with wave.open(str(Path(directory) / "mcp.wav")) as wav:
                         self.assertEqual(wav.getnframes(), 4800)
                     original = (Path(directory) / "mcp.wav").read_bytes()
@@ -61,12 +64,53 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
                                  "automation": {"lowpass_hz": [[0, 500], [0.1, 6000]]}}]},
                         "members": {"tap": {}, "brush": {"events": [{"layer": 0, "gesture": "rub"}]}},
                     }
+                    evolved_recipe = {
+                        **starter_recipe,
+                        "duration": 0.4,
+                        "layers": [
+                            {**starter_recipe["layers"][0], "duration": 0.4},
+                            {"preset": "pad", "duration": 0.4, "note": "A3", "level_db": -14, "pan": 0.5},
+                        ],
+                        "effects": {
+                            "spectral_tilt_db": -3.0,
+                            "stretch": 3.0,
+                            "stretch_window": 0.2,
+                            "fade_in": 0.2,
+                            "fade_out": 0.2,
+                            "fade_curve": "exponential",
+                        },
+                    }
+                    evolved = await client.call_tool("render_recipe", {
+                        "recipe": evolved_recipe, "output": "evolved.wav", "save_recipe": True,
+                    })
+                    self.assertFalse(evolved.is_error, evolved.content)
+                    self.assertEqual(evolved.structured_content["frames"], 3 * 19200)
+                    self.assertEqual(evolved.structured_content["recipe_path"],
+                                     str((Path(directory) / "evolved.json").resolve()))
+                    saved_recipe = json.loads((Path(directory) / "evolved.json").read_text(encoding="utf-8"))
+                    self.assertEqual(saved_recipe, evolved_recipe)
+                    replayed = await client.call_tool("render_recipe", {
+                        "recipe": saved_recipe, "output": "evolved-replay.wav",
+                    })
+                    self.assertFalse(replayed.is_error, replayed.content)
+                    self.assertEqual(replayed.structured_content["recipe_sha256"],
+                                     evolved.structured_content["recipe_sha256"])
+                    self.assertEqual((Path(directory) / "evolved.wav").read_bytes(),
+                                     (Path(directory) / "evolved-replay.wav").read_bytes())
+                    bad_stretch = await client.call_tool("render_recipe", {
+                        "output": "too-long.wav",
+                        "recipe": {"duration": 20, "layers": [{"preset": "tone", "duration": 0.1}],
+                                   "effects": {"stretch": 16}},
+                    })
+                    self.assertTrue(bad_stretch.is_error, bad_stretch)
                     selected = await client.call_tool("render_recipe", {
-                        "recipe": family, "member": "brush", "output": "brush.wav",
+                        "recipe": family, "member": "brush", "output": "brush.wav", "save_recipe": True,
                     })
                     self.assertFalse(selected.is_error, selected.content)
                     self.assertEqual(selected.structured_content["member"], "brush")
                     self.assertEqual(selected.structured_content["frames"], 9600)
+                    self.assertTrue((Path(directory) / "brush.json").is_file())
+                    self.assertNotIn("members", json.loads((Path(directory) / "brush.json").read_text(encoding="utf-8")))
                     bad_glide = await client.call_tool("render_recipe", {
                         "output": "bad-glide.wav",
                         "recipe": {"duration": 0.3, "layers": [{"preset": "kick", "duration": 0.2, "note_end": "A2"}]},
@@ -83,6 +127,17 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
                         {"source": "mcp.wav", "output": "reversed.wav", "reverse": True, "lowpass_hz": 2000},
                     )
                     self.assertFalse(process.is_error, process.content)
+                    stretched = await client.call_tool(
+                        "process_audio",
+                        {
+                            "source": "note.wav", "output": "stretched.wav",
+                            "stretch": 4.0, "stretch_window": 0.2, "seed": 11,
+                            "spectral_tilt_db": -3.0, "fade_in": 0.2, "fade_curve": "exponential",
+                            "normalize_db": -3.0,
+                        },
+                    )
+                    self.assertFalse(stretched.is_error, stretched.content)
+                    self.assertEqual(stretched.structured_content["frames"], 4 * 9600)
                     for tool in catalog.tools:
                         self.assertTrue(tool.annotations.title)
                         self.assertFalse(tool.annotations.destructive_hint)

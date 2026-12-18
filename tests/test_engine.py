@@ -140,6 +140,50 @@ class EngineTests(unittest.TestCase):
         self.assertAlmostEqual(lowpassed_22k["spectral_centroid_hz"], 440.0, delta=15)
         with self.assertRaises(ValueError):
             self.engine.process_audio("bright-noise.wav", "bad-filter.wav", highpass_hz=2000, lowpass_hz=1000)
+        for bad_reverse in (1, "yes", None):
+            with self.subTest(reverse=bad_reverse), self.assertRaises(ValueError):
+                self.engine.process_audio("bright-noise.wav", "bad-reverse.wav", reverse=bad_reverse)
+        self.assertFalse((self.engine.workspace / "bad-reverse.wav").exists())
+
+    def test_generate_sound_returns_editable_starter_recipe(self):
+        default_report = self.engine.generate_sound("chime.wav", duration=0.2)
+        self.assertEqual(default_report["recipe"], {
+            "duration": 0.2,
+            "seed": 0,
+            "peak_db": -12.0,
+            "layers": [{"preset": "chime", "duration": 0.2, "frequency": 660.0}],
+        })
+        by_note = self.engine.generate_sound("note.wav", preset="tone", duration=0.25, note="A4", level_db=-9, seed=17)
+        self.assertEqual(by_note["recipe"], {
+            "duration": 0.25,
+            "seed": 17,
+            "peak_db": -9,
+            "layers": [{"preset": "tone", "duration": 0.25, "note": "A4"}],
+        })
+        noise = self.engine.generate_sound("noise.wav", preset="noise", duration=0.2, frequency=500, seed=5)
+        self.assertEqual(noise["recipe"], {
+            "duration": 0.2,
+            "seed": 5,
+            "peak_db": -12.0,
+            "layers": [{"preset": "noise", "duration": 0.2}],
+        })
+        # Every starter recipe renders directly via render_recipe and can be iterated on.
+        for name, report in (("chime-r.wav", default_report), ("note-r.wav", by_note), ("noise-r.wav", noise)):
+            rendered = self.engine.render_recipe(report["recipe"], name)
+            self.assertEqual(rendered["frames"], report["frames"])
+            self.assertEqual(rendered["channels"], 2)
+            self.assertAlmostEqual(rendered["peak_dbfs"], report["recipe"]["peak_db"], delta=0.05)
+        expanded = {
+            **by_note["recipe"],
+            "layers": [
+                *by_note["recipe"]["layers"],
+                {"preset": "glass", "duration": 0.2, "note": "E5", "level_db": -18, "pan": 0.6},
+            ],
+            "effects": {"spectral_tilt_db": -3.0, "reverb_mix": 0.2, "reverb_seconds": 0.4},
+        }
+        evolved = self.engine.render_recipe(expanded, "note-evolved.wav")
+        self.assertEqual(evolved["layers"], 2)
+        self.assertEqual(evolved["full_scale_samples"], 0)
 
     def test_truncated_and_unsupported_wav_are_rejected(self):
         self.engine.generate_sound("cut.wav", duration=0.02)

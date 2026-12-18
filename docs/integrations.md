@@ -1,13 +1,13 @@
 # Connect your agent
 
-Antipode is one local audio engine, one MCP server and one sound-design skill. Codex, Claude Code and Antigravity load the plugin bundle. Gemini CLI loads its root extension manifest. OpenCode connects the same server and skill through its project configuration.
+Antipode is one local procedural DSP engine, one `stdio` MCP server (`antipode-mcp`), editable declarative JSON recipes, and one sound-design skill. Codex, Claude Code and Antigravity load the plugin bundle. Gemini CLI loads its root extension manifest. OpenCode connects the same server and skill through its project configuration.
 
 ## Prerequisites
 
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/) once and keep it on your agent application's `PATH`. Antipode's first launch automatically prepares Python 3.12 and locked dependencies. No manual `uv sync`, GPU, model download or Antipode account is required.
 
 - **Offline operation:** the first launch requires internet access so `uv` can cache Python and dependencies. Subsequent launches work offline; the audio engine itself never calls the network.
-- **Audio workspace:** plugin renders default to `~/.antipode/audio`. Agents can only address relative `.wav` paths within that workspace, and existing files are never overwritten.
+- **Audio workspace:** plugin renders default to `~/.antipode/audio`. Agents can only address relative `.wav` paths within that workspace (plus optional `<stem>.json` recipe sidecars when `save_recipe=True`), and existing files are never overwritten.
 
 ---
 
@@ -55,7 +55,7 @@ Restart Gemini CLI after installation. The root `gemini-extension.json` manifest
 
 ## Antigravity
 
-Build or download the native Antigravity plugin bundle (`python3 scripts/build_plugin.py --client antigravity`), extract it into an `antipode` folder, and run:
+Build or download the native Antigravity plugin bundle (`uv run --locked python scripts/build_plugin.py --client antigravity`), extract it into an `antipode` folder, and run:
 
 ```sh
 agy plugin install ./antipode

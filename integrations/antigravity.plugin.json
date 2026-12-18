@@ -1,8 +1,8 @@
 {
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "antipode",
-  "version": "0.6.0",
-  "description": "Create original sounds with your coding agent: local synthesis, layered stereo recipes, effects and WAV export. No sample library or model download.",
+  "version": "0.7.0",
+  "description": "Local MCP sound synthesis for AI agents: generate, iterate, and sculpt 48 kHz WAV audio through editable declarative JSON recipes. Zero sample libraries or model downloads.",
   "author": {
     "name": "Antipode contributors",
     "url": "https://antipode.quest"

@@ -5,7 +5,8 @@ import json
 from pathlib import Path
 import sys
 
-from antipode.engine import AudioEngine, PRESETS
+from antipode.engine import AudioEngine, MAX_RECIPE_BYTES, PRESETS
+from antipode.synthesis import FADE_CURVES
 
 
 def main() -> None:
@@ -20,7 +21,7 @@ def main() -> None:
     generate.add_argument("--frequency", type=float, help="Hz, 20–8000 (default: 660); ignored for noise.")
     generate.add_argument("--note", help="Scientific pitch E0–B8 (for example, A4, F#3, Eb2).")
     generate.add_argument("--level-db", type=float, default=-12.0, help="Peak dBFS, -60 to -1.")
-    generate.add_argument("--seed", type=int, default=0, help="Noise seed, 0–4294967295.")
+    generate.add_argument("--seed", type=int, default=0, help="Random seed for noise and phase textures, 0–4294967295.")
     process = commands.add_parser("process", help="Process a WAV into a new file.")
     process.add_argument("source")
     process.add_argument("output")
@@ -31,12 +32,21 @@ def main() -> None:
     process.add_argument("--normalize-db", type=float, help="Optional final peak target, -60 to -1 dBFS.")
     process.add_argument("--highpass-hz", type=float, default=0.0, help="High-pass cutoff, 0–10000 Hz.")
     process.add_argument("--lowpass-hz", type=float, default=20000.0, help="Low-pass cutoff, 20–20000 Hz.")
+    process.add_argument("--stretch", type=float, default=1.0, help="Paulstretch time-stretch factor, 1–32.")
+    process.add_argument("--stretch-window", type=float, default=0.25, help="Paulstretch window in seconds, 0.05–2.0.")
+    process.add_argument("--seed", type=int, default=0, help="Paulstretch phase seed, 0–4294967295.")
+    process.add_argument("--spectral-tilt-db", type=float, default=0.0, help="Spectral tilt around 1 kHz, -18 to 18 dB/decade.")
+    process.add_argument("--fade-curve", choices=FADE_CURVES, default="linear", help="Fade envelope shape.")
     analyze = commands.add_parser("analyze", help="Measure a PCM16 WAV.")
     analyze.add_argument("source")
     render = commands.add_parser("render", help="Render a layered sound recipe into a stereo WAV.")
     render.add_argument("recipe", help="Path to a JSON recipe (outside or inside the audio workspace).")
     render.add_argument("output", help="New .wav path relative to the audio workspace.")
     render.add_argument("--member", help="Name of a variation from a sound family JSON file.")
+    render.add_argument(
+        "--save-recipe", action="store_true",
+        help="Also save the resolved editable recipe as a same-stem .json sidecar.",
+    )
     commands.add_parser("mcp", help="Serve MCP over stdio until the client disconnects.")
     arguments = vars(parser.parse_args())
     command = arguments.pop("command")
@@ -50,7 +60,7 @@ def main() -> None:
         engine = AudioEngine(workspace)
         if command == "render":
             recipe_path = Path(arguments["recipe"])
-            if recipe_path.stat().st_size > 64 * 1024:
+            if recipe_path.stat().st_size > MAX_RECIPE_BYTES:
                 raise ValueError("Recipe must not exceed 64 KiB.")
             arguments["recipe"] = json.loads(recipe_path.read_text(encoding="utf-8"))
         operation = {

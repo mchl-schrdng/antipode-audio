@@ -17,7 +17,10 @@ class CliTests(unittest.TestCase):
 
             generated = run("generate", "chime.wav", "--duration", "0.1")
             self.assertEqual(generated.returncode, 0, generated.stderr)
-            self.assertEqual(json.loads(generated.stdout)["frames"], 4800)
+            generated_data = json.loads(generated.stdout)
+            self.assertEqual(generated_data["frames"], 4800)
+            self.assertIn("recipe", generated_data)
+            self.assertEqual(generated_data["recipe"]["layers"][0]["preset"], "chime")
             processed = run("process", "chime.wav", "quiet.wav", "--gain-db", "-6")
             self.assertEqual(processed.returncode, 0, processed.stderr)
             self.assertAlmostEqual(json.loads(processed.stdout)["peak_dbfs"], -18, delta=0.02)
@@ -34,6 +37,14 @@ class CliTests(unittest.TestCase):
                 json.loads(filtered_noise.stdout)["spectral_centroid_hz"],
                 json.loads(noise.stdout)["spectral_centroid_hz"] * 0.25,
             )
+            stretched = run(
+                "process", "note.wav", "halo.wav",
+                "--stretch", "4", "--stretch-window", "0.2", "--seed", "7",
+                "--spectral-tilt-db", "-3", "--fade-in", "0.2", "--fade-curve", "exponential",
+                "--normalize-db", "-3",
+            )
+            self.assertEqual(stretched.returncode, 0, stretched.stderr)
+            self.assertEqual(json.loads(stretched.stdout)["frames"], 4 * 9600)
             duplicate = run("generate", "chime.wav")
             self.assertEqual(duplicate.returncode, 1)
             self.assertEqual(duplicate.stdout, "")
@@ -42,13 +53,20 @@ class CliTests(unittest.TestCase):
 
             recipe = Path(directory) / "recipe.json"
             recipe.write_text(json.dumps({"duration": 0.2, "layers": [{"preset": "tone", "duration": 0.1}]}))
-            rendered = run("render", str(recipe), "layered.wav")
+            rendered = run("render", str(recipe), "layered.wav", "--save-recipe")
             self.assertEqual(rendered.returncode, 0, rendered.stderr)
-            self.assertEqual(json.loads(rendered.stdout)["channels"], 2)
+            rendered_data = json.loads(rendered.stdout)
+            self.assertEqual(rendered_data["channels"], 2)
+            self.assertEqual(rendered_data["recipe_path"], str((workspace / "layered.json").resolve()))
+            self.assertEqual(json.loads((workspace / "layered.json").read_text(encoding="utf-8")),
+                             {"duration": 0.2, "layers": [{"preset": "tone", "duration": 0.1}]})
             family = Path(__file__).resolve().parents[1] / "examples/recipes/signal-box.family.json"
-            selected = run("render", str(family), "confirmed.wav", "--member", "confirm")
+            selected = run("render", str(family), "confirmed.wav", "--member", "confirm", "--save-recipe")
             self.assertEqual(selected.returncode, 0, selected.stderr)
-            self.assertEqual(json.loads(selected.stdout)["member"], "confirm")
+            selected_data = json.loads(selected.stdout)
+            self.assertEqual(selected_data["member"], "confirm")
+            self.assertTrue((workspace / "confirmed.json").is_file())
+            self.assertNotIn("members", json.loads((workspace / "confirmed.json").read_text(encoding="utf-8")))
             missing = run("render", str(family), "unspecified.wav")
             self.assertIn("Choose a member", missing.stderr)
             self.assertFalse((workspace / "unspecified.wav").exists())

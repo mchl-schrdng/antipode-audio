@@ -15,9 +15,16 @@ import numpy as np
 from antipode.materials import synthesize_material, validate_material
 from antipode.motion import curve_values, swept_lowpass, validate_automation
 from antipode.recipes import RECIPE_FIELDS, check_fields, checked_seed, layer_seed, resolve_member
-from antipode.synthesis import PRESETS, SAMPLE_RATE, effects, fade as _fade, spectral_filter, synthesize
+from antipode.stretch import (
+    MAX_STRETCH, MAX_TILT_DB, MAX_WINDOW_SECONDS, MIN_STRETCH, MIN_TILT_DB, MIN_WINDOW_SECONDS, paulstretch,
+)
+from antipode.synthesis import FADE_CURVES, PRESETS, SAMPLE_RATE, effects, fade as _fade, spectral_filter, synthesize
 
 MAX_DURATION = 30
+MAX_PROCESS_DURATION = 300
+MAX_WAV_BYTES = 64 * 1024 * 1024
+MAX_RECIPE_BYTES = 64 * 1024
+FadeCurve = Literal["linear", "cosine", "exponential"]
 Preset = Literal[
     "tone", "chime", "kick", "noise", "sweep", "drone", "pad", "metal",
     "riser", "pulse", "glass", "wind", "pluck", "bell", "wood", "choir",
@@ -62,7 +69,7 @@ def _db(value: float) -> float | None:
 
 _LAYER_FIELDS = {
     "preset", "start", "duration", "frequency", "note", "frequency_end", "note_end",
-    "level_db", "pan", "pan_end", "fade_in", "fade_out", "highpass_hz", "lowpass_hz", "seed",
+    "level_db", "pan", "pan_end", "fade_in", "fade_out", "fade_curve", "highpass_hz", "lowpass_hz", "seed",
     "material", "gesture", "damping", "automation",
 }
 
@@ -93,6 +100,7 @@ def _prepare_layer(layer: dict, index: int, duration: float, seed: int) -> dict:
         "pan": pan, "pan_end": layer.get("pan_end", pan),
         "fade_in": layer.get("fade_in", min(0.005, length / 4)),
         "fade_out": layer.get("fade_out", min(0.02, length / 4)),
+        "fade_curve": layer.get("fade_curve", "linear"),
         "highpass_hz": layer.get("highpass_hz", 0),
         "lowpass_hz": layer.get("lowpass_hz", 20000),
         "seed": layer_seed(layer, seed, index), **source,
@@ -110,6 +118,8 @@ def _prepare_layer(layer: dict, index: int, duration: float, seed: int) -> dict:
         _bounded(key, values[key], *limits)
     if values["highpass_hz"] >= values["lowpass_hz"]:
         raise ValueError("highpass_hz must be below lowpass_hz.")
+    if not isinstance(values["fade_curve"], str) or values["fade_curve"] not in FADE_CURVES:
+        raise ValueError(f"fade_curve must be one of: {', '.join(FADE_CURVES)}.")
     values["automation"] = validate_automation(layer, length)
     layer_frames = round(length * SAMPLE_RATE)
     if round(values["start"] * SAMPLE_RATE) + layer_frames > round(duration * SAMPLE_RATE):
@@ -138,7 +148,7 @@ def _render_layer(layer: dict) -> np.ndarray:
         if voice_peak < 0.01:
             raise ValueError("Layer filter removes almost all signal; adjust highpass_hz or lowpass_hz.")
         voice /= voice_peak
-    _fade(voice, SAMPLE_RATE, layer["fade_in"], layer["fade_out"])
+    _fade(voice, SAMPLE_RATE, layer["fade_in"], layer["fade_out"], layer["fade_curve"])
     if "pan" in automation:
         pan = curve_values(automation["pan"], len(voice))
     elif layer["pan"] != layer["pan_end"]:
@@ -174,15 +184,15 @@ class AudioEngine:
     def _read(self, name: str) -> tuple[np.ndarray, int]:
         source = self._path(name)
         info = source.stat()
-        if not stat.S_ISREG(info.st_mode) or info.st_size > 8 * 1024 * 1024:
-            raise ValueError("Input must be a regular WAV file no larger than 8 MiB.")
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_WAV_BYTES:
+            raise ValueError("Input must be a regular WAV file no larger than 64 MiB.")
         try:
             with wave.open(str(source), "rb") as wav:
                 channels, width, rate, frames, compression, _ = wav.getparams()
                 if channels not in (1, 2) or width != 2 or compression != "NONE":
                     raise ValueError("Only uncompressed 16-bit PCM mono/stereo WAV is supported.")
-                if not 8_000 <= rate <= SAMPLE_RATE or not 1 <= frames <= rate * MAX_DURATION:
-                    raise ValueError("WAV must be nonempty, at most 30 seconds, and 8–48 kHz.")
+                if not 8_000 <= rate <= SAMPLE_RATE or not 1 <= frames <= rate * MAX_PROCESS_DURATION:
+                    raise ValueError("WAV must be nonempty, at most 300 seconds, and 8–48 kHz.")
                 raw = wav.readframes(frames)
                 if len(raw) != frames * channels * width:
                     raise ValueError("WAV data is truncated.")
@@ -213,8 +223,24 @@ class AudioEngine:
                 temporary.unlink(missing_ok=True)
         return self.analyze_audio(name)
 
+    def _write_sidecar(self, sidecar: Path, payload: bytes) -> None:
+        sidecar.parent.mkdir(parents=True, exist_ok=True)
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=sidecar.parent, suffix=".tmp", delete=False) as file:
+                temporary = Path(file.name)
+                file.write(payload)
+                file.flush()
+            os.link(temporary, sidecar)
+        except FileExistsError as error:
+            relative = sidecar.relative_to(self.workspace).as_posix()
+            raise ValueError(f"{relative} already exists. Choose a new output filename.") from error
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+
     def list_presets(self) -> dict[str, str]:
-        """List local DSP presets. No model, API key, network or GPU is required."""
+        """List the 16 local DSP presets. No model, API key, network, or GPU is required."""
         return PRESETS.copy()
 
     def generate_sound(
@@ -227,12 +253,13 @@ class AudioEngine:
         seed: int = 0,
         note: str | None = None,
     ) -> dict[str, object]:
-        """Create a 48 kHz mono PCM16 WAV. Output is a new relative workspace path.
+        """Create a 48 kHz mono PCM16 WAV and return its metadata plus a starter editable recipe.
 
-        Duration: 0.02–30 seconds. Frequency: 20–8000 Hz or note E0–B8 (default 660 Hz;
-        ignored for noise; specify frequency or note, not both). Level_db: peak target
-        from -60 to -1 dBFS. Seed: 0–4294967295, used for noise.
-        Returns measured file metadata; never overwrites an existing file.
+        Output is a new relative workspace .wav path (never overwritten). Duration: 0.02–30 s.
+        Pitch: frequency (20–8000 Hz) or note (E0–B8), default 660 Hz; ignored for noise
+        (specify frequency or note, not both). level_db: -60 to -1 dBFS peak target.
+        seed: 0–4294967295, controls random phases and noise textures. Pass the returned
+        recipe dict to render_recipe to add layers, motion, or master effects.
         """
         self._path(output)
         if not isinstance(preset, str) or preset not in PRESETS:
@@ -243,32 +270,60 @@ class AudioEngine:
         _bounded("level_db", level_db, -60, -1)
         checked_seed(seed)
         samples = synthesize(preset, duration, resolved_hz, seed) * 10 ** (level_db / 20)
-        return {**self._write(output, samples, SAMPLE_RATE), "preset": preset, "seed": seed}
+        layer: dict[str, object] = {"preset": preset, "duration": duration}
+        if preset != "noise":
+            if note is not None:
+                layer["note"] = note
+            else:
+                layer["frequency"] = resolved_hz
+        starter_recipe: dict[str, object] = {
+            "duration": duration,
+            "seed": seed,
+            "peak_db": level_db,
+            "layers": [layer],
+        }
+        return {**self._write(output, samples, SAMPLE_RATE), "preset": preset, "seed": seed, "recipe": starter_recipe}
 
-    def render_recipe(self, recipe: dict, output: str, member: str | None = None) -> dict[str, object]:
-        """Render a layered sound-design recipe to a new stereo 48 kHz PCM16 WAV.
+    def render_recipe(
+        self,
+        recipe: dict,
+        output: str,
+        member: str | None = None,
+        save_recipe: bool = False,
+    ) -> dict[str, object]:
+        """Render a declarative sound-design recipe to a new stereo 48 kHz PCM16 WAV.
 
-        Recipe requires duration (0.02–30 seconds) and layers (1–16 objects).
-        Optional seed (0–4294967295), peak_db (-60 to -1, default -3), effects object.
-        For a family, pass {"base": recipe, "members": {name: arrangement}} and choose a member.
-        Its optional events list selects base layers by zero-based index, e.g. {"layer": 0, "start": 0.2}.
-        Each layer requires duration and either preset or material (metal, wood, glass).
-        Material layers accept gesture ("strike" or "rub") and damping (0 free to 1 held).
-        Layers support automation of pan, level_db and lowpass_hz with [seconds, value]
-        points relative to the layer, starting at zero. Optional start, frequency (20–8000) or
-        note (E0–B8), frequency_end or note_end (not supported for kick, noise or wind),
-        level_db (-60 to 0, applied after layer filtering and re-normalization),
-        pan/pan_end (-1 left to 1 right), fade_in/fade_out seconds, highpass_hz/lowpass_hz, seed.
-        Effects: highpass_hz (0–10000, default0), lowpass_hz (20–20000, default20000),
-        drive (1–12, default1), delay_seconds (.01–2, default.375), delay_feedback
-        (0–.85, default.35), delay_mix (0–1, default0), reverb_seconds (.1–5,
-        default1.8), reverb_mix (0–1, default0). Duration includes effect tails.
-        Example: {"duration": 4, "layers": [{"preset": "drone", "duration": 3,
-        "note": "A1"}], "effects": {"reverb_mix": 0.3}}.
-        Unknown fields are rejected. This synthesizes original oscillators/noise;
-        it does not load recordings, models, or URLs. Existing files are preserved.
+        Recipe requires duration (0.02–30 s) and layers (1–16 objects). Optional: seed
+        (0–4294967295), peak_db (-60 to -1, default -3), effects object. For a sound family,
+        pass {"base": recipe, "members": {name: arrangement}} with member set; optional events
+        select base layers by zero-based index, e.g. {"layer": 0, "start": 0.2}.
+        Set save_recipe=True to also write the resolved standalone recipe as <stem>.json
+        beside the WAV (never overwrites existing files; returns recipe_path).
+        Each layer requires duration and either preset or material (metal, wood, glass;
+        optional gesture "strike"|"rub", damping 0–1). Layers support optional start,
+        frequency (20–8000) or note (E0–B8), frequency_end/note_end (not for kick, noise,
+        wind, or materials), level_db (-60 to 0, applied after layer filter re-normalization),
+        pan/pan_end (-1 to 1), fade_in/fade_out seconds, fade_curve ("linear"|"cosine"|"exponential"),
+        highpass_hz/lowpass_hz, seed, and automation of pan, level_db, or lowpass_hz as
+        [seconds, value] pairs relative to the layer starting at 0.
+        Effects (applied in order: spectral shaping -> drive -> stereo delay -> reverb ->
+        Paulstretch -> master fades -> peak_db normalization): highpass_hz (0–10000, default 0),
+        lowpass_hz (20–20000, default 20000), spectral_tilt_db (-18 to 18 dB/decade around 1 kHz,
+        default 0), drive (1–12, default 1), delay_seconds (0.01–2, default 0.375),
+        delay_feedback (0–0.85, default 0.35), delay_mix (0–1, default 0), reverb_seconds
+        (0.1–5, default 1.8), reverb_mix (0–1, default 0), stretch (1–32x Paulstretch, default 1;
+        stretched output <= 300 s), stretch_window (0.05–2.0 s, default 0.25), fade_in/fade_out
+        (seconds on final rendered duration; defaults fitted to duration, 0 disables),
+        fade_curve ("linear"|"cosine"|"exponential", default "linear").
+        Duration includes delay/reverb tails before stretch. Unknown fields are rejected.
+        Synthesizes original DSP only; never loads recordings, models, or URLs. Existing files are preserved.
         """
-        self._path(output)
+        destination = self._path(output)
+        if type(save_recipe) is not bool:
+            raise ValueError("save_recipe must be a boolean.")
+        sidecar = destination.with_suffix(".json")
+        if save_recipe and sidecar.is_symlink():
+            raise ValueError("Symbolic links are not allowed in recipe sidecar paths.")
         if member is not None:
             recipe = resolve_member(recipe, member)
         elif isinstance(recipe, dict) and "members" in recipe:
@@ -285,31 +340,73 @@ class AudioEngine:
             raise ValueError("layers must contain 1–16 layer objects.")
         options = recipe.get("effects", {})
         bounds = {
-            "highpass_hz": (0, 10000), "lowpass_hz": (20, 20000), "drive": (1, 12),
+            "highpass_hz": (0, 10000), "lowpass_hz": (20, 20000),
+            "spectral_tilt_db": (MIN_TILT_DB, MAX_TILT_DB), "drive": (1, 12),
             "delay_seconds": (0.01, 2), "delay_feedback": (0, 0.85), "delay_mix": (0, 1),
             "reverb_seconds": (0.1, 5), "reverb_mix": (0, 1),
+            "stretch": (MIN_STRETCH, MAX_STRETCH),
+            "stretch_window": (MIN_WINDOW_SECONDS, MAX_WINDOW_SECONDS),
+            "fade_in": (0, MAX_PROCESS_DURATION), "fade_out": (0, MAX_PROCESS_DURATION),
         }
-        check_fields(options, set(bounds), "effects")
+        check_fields(options, set(bounds) | {"fade_curve"}, "effects")
         for key, value in options.items():
-            _bounded(key, value, *bounds[key])
+            if key in bounds:
+                _bounded(key, value, *bounds[key])
+        fade_curve = options.get("fade_curve", "linear")
+        if not isinstance(fade_curve, str) or fade_curve not in FADE_CURVES:
+            raise ValueError(f"fade_curve must be one of: {', '.join(FADE_CURVES)}.")
         if options.get("highpass_hz", 0) >= options.get("lowpass_hz", 20000):
             raise ValueError("highpass_hz must be below lowpass_hz.")
         frames = round(duration * SAMPLE_RATE)
+        stretch = options.get("stretch", 1.0)
+        stretch_window = options.get("stretch_window", 0.25)
+        output_frames = round(frames * stretch)
+        if output_frames > SAMPLE_RATE * MAX_PROCESS_DURATION:
+            raise ValueError(f"Stretched recipe must not exceed {MAX_PROCESS_DURATION} seconds.")
+        final_duration = output_frames / SAMPLE_RATE
+        fade_in = options.get("fade_in", min(0.005, final_duration / 4))
+        fade_out = options.get("fade_out", min(0.08, final_duration / 4))
+        if round(fade_in * SAMPLE_RATE) + round(fade_out * SAMPLE_RATE) > output_frames:
+            raise ValueError("Combined master fades must fit inside the rendered duration.")
         prepared = [_prepare_layer(layer, index, duration, seed) for index, layer in enumerate(layers)]
+        sidecar_bytes = None
+        if save_recipe:
+            sidecar_bytes = (json.dumps(recipe, indent=2, allow_nan=False) + "\n").encode("utf-8")
+            if len(sidecar_bytes) > MAX_RECIPE_BYTES:
+                raise ValueError("Recipe must not exceed 64 KiB.")
+            if sidecar.exists():
+                relative = sidecar.relative_to(self.workspace).as_posix()
+                raise ValueError(f"{relative} already exists. Choose a new output filename.")
+            if destination.exists():
+                raise ValueError(f"{output} already exists. Choose a new output filename.")
         mix = np.zeros((frames, 2))
         for layer in prepared:
             stereo = _render_layer(layer)
             start = round(layer["start"] * SAMPLE_RATE)
             mix[start:start + len(stereo)] += stereo
         mix = effects(mix, options, seed)
-        _fade(mix, SAMPLE_RATE, min(0.005, duration / 4), min(0.08, duration / 4))
+        if stretch > 1.0:
+            mix = paulstretch(mix, SAMPLE_RATE, stretch, stretch_window, seed)
+        _fade(mix, SAMPLE_RATE, fade_in, fade_out, fade_curve)
         peak = float(np.max(np.abs(mix)))
         if peak:
             mix *= 10 ** (target / 20) / peak
         digest = hashlib.sha256(json.dumps(recipe, sort_keys=True, allow_nan=False).encode()).hexdigest()
-        report = {**self._write(output, mix, SAMPLE_RATE), "layers": len(layers), "seed": seed, "recipe_sha256": digest}
+        if save_recipe:
+            assert sidecar_bytes is not None
+            self._write_sidecar(sidecar, sidecar_bytes)
+            try:
+                written = self._write(output, mix, SAMPLE_RATE)
+            except BaseException:
+                sidecar.unlink(missing_ok=True)
+                raise
+        else:
+            written = self._write(output, mix, SAMPLE_RATE)
+        report = {**written, "layers": len(layers), "seed": seed, "recipe_sha256": digest}
         if member is not None:
             report["member"] = member
+        if save_recipe:
+            report["recipe_path"] = str(sidecar)
         return report
 
     def process_audio(
@@ -323,33 +420,54 @@ class AudioEngine:
         normalize_db: float | None = None,
         highpass_hz: float = 0.0,
         lowpass_hz: float = 20000.0,
+        stretch: float = 1.0,
+        stretch_window: float = 0.25,
+        seed: int = 0,
+        spectral_tilt_db: float = 0.0,
+        fade_curve: FadeCurve = "linear",
     ) -> dict[str, object]:
-        """Process a PCM16 WAV into a new relative workspace path; keep rate and channels.
+        """Process an existing workspace PCM16 WAV into a new relative path; keep rate and channels.
 
-        Order: reverse, spectral filter (highpass_hz 0–10000, lowpass_hz 20–20000),
-        gain (-60 to 24 dB), fades in seconds, optional peak normalization (-60 to -1 dBFS).
-        Fades must fit within the file. Clipping is rejected.
+        Order: reverse, Paulstretch spectral time-stretch (stretch 1–32, stretch_window
+        0.05–2.0 s, seed 0–4294967295; output up to 300 s), spectral shaping (highpass_hz
+        0–10000, lowpass_hz 20–20000, spectral_tilt_db -18 to 18 dB/decade around 1 kHz),
+        gain (-60 to 24 dB), fades in seconds with fade_curve ("linear", "cosine", or
+        "exponential" for slow attacks/releases), optional peak normalization (-60 to -1 dBFS).
+        Fades must fit within the stretched audio. Clipping is rejected.
         Source is preserved; output is never overwritten. Silence stays silent.
         """
         self._path(output)
+        if type(reverse) is not bool:
+            raise ValueError("reverse must be a boolean.")
         _bounded("gain_db", gain_db, -60, 24)
-        _bounded("fade_in", fade_in, 0, MAX_DURATION)
-        _bounded("fade_out", fade_out, 0, MAX_DURATION)
+        _bounded("fade_in", fade_in, 0, MAX_PROCESS_DURATION)
+        _bounded("fade_out", fade_out, 0, MAX_PROCESS_DURATION)
         _bounded("highpass_hz", highpass_hz, 0, 10000)
         _bounded("lowpass_hz", lowpass_hz, 20, 20000)
+        _bounded("stretch", stretch, MIN_STRETCH, MAX_STRETCH)
+        _bounded("stretch_window", stretch_window, MIN_WINDOW_SECONDS, MAX_WINDOW_SECONDS)
+        _bounded("spectral_tilt_db", spectral_tilt_db, MIN_TILT_DB, MAX_TILT_DB)
+        checked_seed(seed)
+        if not isinstance(fade_curve, str) or fade_curve not in FADE_CURVES:
+            raise ValueError(f"fade_curve must be one of: {', '.join(FADE_CURVES)}.")
         if highpass_hz >= lowpass_hz:
             raise ValueError("highpass_hz must be below lowpass_hz.")
         if normalize_db is not None:
             _bounded("normalize_db", normalize_db, -60, -1)
         samples, rate = self._read(source)
-        if round(fade_in * rate) + round(fade_out * rate) > len(samples):
+        output_frames = round(len(samples) * stretch)
+        if output_frames > rate * MAX_PROCESS_DURATION:
+            raise ValueError(f"Stretched audio must not exceed {MAX_PROCESS_DURATION} seconds.")
+        if round(fade_in * rate) + round(fade_out * rate) > output_frames:
             raise ValueError("Combined fades must not exceed the audio duration.")
         if reverse:
             samples = samples[::-1].copy()
-        if highpass_hz or lowpass_hz != 20000:
-            samples = spectral_filter(samples, highpass_hz, lowpass_hz, rate)
+        if stretch > 1.0:
+            samples = paulstretch(samples, rate, stretch, stretch_window, seed)
+        if highpass_hz or lowpass_hz != 20000 or spectral_tilt_db:
+            samples = spectral_filter(samples, highpass_hz, lowpass_hz, rate, tilt_db=spectral_tilt_db)
         samples *= 10 ** (gain_db / 20)
-        _fade(samples, rate, fade_in, fade_out)
+        _fade(samples, rate, fade_in, fade_out, fade_curve)
         peak = float(np.max(np.abs(samples)))
         if normalize_db is not None and peak > 0:
             samples *= 10 ** (normalize_db / 20) / peak
@@ -362,10 +480,17 @@ class AudioEngine:
         """
         samples, rate = self._read(source)
         peak = float(np.max(np.abs(samples)))
-        power = np.sum(np.abs(np.fft.rfft(samples, axis=0)) ** 2, axis=1)
+        if len(samples) <= 524_288:
+            power = np.sum(np.abs(np.fft.rfft(samples, axis=0)) ** 2, axis=1)
+            frequencies = np.fft.rfftfreq(len(samples), 1 / rate)
+        else:
+            block = 16_384
+            trimmed = len(samples) - (len(samples) % block)
+            framed = samples[:trimmed].reshape(-1, block, samples.shape[1])
+            power = np.sum(np.abs(np.fft.rfft(framed, axis=1)) ** 2, axis=(0, 2))
+            frequencies = np.fft.rfftfreq(block, 1 / rate)
         power[0] = 0
         total_power = float(np.sum(power))
-        frequencies = np.fft.rfftfreq(len(samples), 1 / rate)
         channel_rms = np.sqrt(np.mean(samples**2, axis=0))
         rms_sum = float(np.sum(channel_rms))
         return {
