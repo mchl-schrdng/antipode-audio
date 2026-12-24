@@ -36,6 +36,7 @@ class StretchAndSpectralLabTests(unittest.TestCase):
             (self.engine.workspace / "stretch-c.wav").read_bytes(),
         )
         self.assertEqual(second["frames"], first["frames"])
+        self.assertEqual(different["frames"], first["frames"])
 
     def test_stereo_paulstretch_keeps_bass_coherent_and_widens_upper_halo(self):
         # Stereo source with identical L/R containing both 80 Hz sub and 1800 Hz harmonic.

@@ -1,6 +1,6 @@
 {
   "name": "antipode",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Local MCP sound synthesis for AI agents: generate, iterate, and sculpt 48 kHz WAV audio through editable declarative JSON recipes. Zero sample libraries or model downloads.",
   "author": {
     "name": "Antipode contributors",

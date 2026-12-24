@@ -17,8 +17,8 @@ class SoundFamilyTests(unittest.TestCase):
                 "layers": [{"preset": "chime", "duration": 0.1, "frequency": 300}],
             },
             "members": {
-                "ouverture": {},
-                "alerte": {"events": [
+                "opening": {},
+                "alert": {"events": [
                     {"layer": 0, "start": 0.1}, {"layer": 0, "start": 0.5, "note": "C5"},
                 ]},
             },
@@ -26,28 +26,28 @@ class SoundFamilyTests(unittest.TestCase):
 
     def test_shared_edits_and_independent_returned_recipes(self):
         base = self.family["base"]
-        self.assertEqual(resolve_member(self.family, "ouverture"), base)
+        self.assertEqual(resolve_member(self.family, "opening"), base)
         base["layers"][0]["preset"] = "glass"
         base["effects"] = {"reverb_mix": 0.1}
         before = deepcopy(self.family)
-        alert = resolve_member(self.family, "alerte")
+        alert = resolve_member(self.family, "alert")
         self.assertEqual([layer["preset"] for layer in alert["layers"]], ["glass", "glass"])
         self.assertEqual(alert["effects"], base["effects"])
         self.assertEqual(alert["layers"][0]["frequency"], 300)
         self.assertEqual(alert["layers"][1]["note"], "C5")
         self.assertNotIn("frequency", alert["layers"][1])
-        self.assertEqual(alert, resolve_member(self.family, "alerte"))
+        self.assertEqual(alert, resolve_member(self.family, "alert"))
         alert["effects"]["reverb_mix"] = 0.9
         alert["layers"][0]["preset"] = "wind"
         self.assertEqual(self.family, before)
-        self.assertEqual(resolve_member(self.family, "ouverture"), base)
+        self.assertEqual(resolve_member(self.family, "opening"), base)
 
     def test_rhythm_duration_and_repeatable_audio(self):
         with tempfile.TemporaryDirectory() as directory:
             engine = AudioEngine(directory)
-            self.family["members"]["alerte"]["duration"] = 0.75
-            opening = resolve_member(self.family, "ouverture")
-            alert = resolve_member(self.family, "alerte")
+            self.family["members"]["alert"]["duration"] = 0.75
+            opening = resolve_member(self.family, "opening")
+            alert = resolve_member(self.family, "alert")
             first = engine.render_recipe(opening, "opening.wav")
             second = engine.render_recipe(alert, "alert.wav")
             self.assertEqual(first["duration_seconds"], 0.8)
@@ -56,7 +56,7 @@ class SoundFamilyTests(unittest.TestCase):
             for start, end, audible in ((0, .1, False), (.1, .2, True), (.2, .5, False), (.5, .6, True)):
                 peak = np.max(np.abs(audio[round(start * rate):round(end * rate)]))
                 self.assertEqual(peak > 0.01, audible)
-            engine.render_recipe(resolve_member(self.family, "alerte"), "again.wav")
+            engine.render_recipe(resolve_member(self.family, "alert"), "again.wav")
             self.assertEqual((Path(directory) / "alert.wav").read_bytes(), (Path(directory) / "again.wav").read_bytes())
 
     def test_reordering_preserves_the_source_voice(self):
@@ -67,14 +67,14 @@ class SoundFamilyTests(unittest.TestCase):
             {"preset": "noise", "start": 0.4, "duration": 0.2},
             {"preset": "noise", "start": 0.7, "duration": 0.05, "seed": 123},
         ]
-        self.family["members"]["inverse"] = {"events": [{"layer": i} for i in (2, 1, 0)]}
-        inverse = resolve_member(self.family, "inverse")
-        self.assertEqual([layer["seed"] for layer in inverse["layers"]], [123, 0, 2**32 - 1])
+        self.family["members"]["reversed"] = {"events": [{"layer": i} for i in (2, 1, 0)]}
+        reversed_recipe = resolve_member(self.family, "reversed")
+        self.assertEqual([layer["seed"] for layer in reversed_recipe["layers"]], [123, 0, 2**32 - 1])
         with tempfile.TemporaryDirectory() as directory:
             engine = AudioEngine(directory)
             engine.render_recipe(base, "base.wav")
-            engine.render_recipe(inverse, "inverse.wav")
-            self.assertEqual((Path(directory) / "base.wav").read_bytes(), (Path(directory) / "inverse.wav").read_bytes())
+            engine.render_recipe(reversed_recipe, "reversed.wav")
+            self.assertEqual((Path(directory) / "base.wav").read_bytes(), (Path(directory) / "reversed.wav").read_bytes())
 
     def test_performance_edits_preserve_the_shared_material(self):
         layer = {"material": "metal", "gesture": "strike", "duration": 0.3, "damping": 0.2,
@@ -84,7 +84,7 @@ class SoundFamilyTests(unittest.TestCase):
             {"layer": 0, "gesture": "rub", "frequency": 420},
         ]}
         layer["material"] = "glass"
-        free = resolve_member(self.family, "ouverture")["layers"][0]
+        free = resolve_member(self.family, "opening")["layers"][0]
         contact = resolve_member(self.family, "contact")["layers"][0]
         self.assertEqual((free["material"], contact["material"]), ("glass", "glass"))
         self.assertEqual((free["gesture"], contact["gesture"]), ("strike", "rub"))
@@ -116,7 +116,7 @@ class SoundFamilyTests(unittest.TestCase):
 
     def test_invalid_family_fields_and_events(self):
         failures = [
-            (None, "ouverture"), ({**self.family, "event": 1}, "ouverture"),
+            (None, "opening"), ({**self.family, "event": 1}, "opening"),
             (self.family, "other"), (self.family, []),
             ({"base": self.family["base"], "members": {"": {}}}, ""),
             ({"base": {"duration": 1, "layers": []}, "members": {"x": {}}}, "x"),

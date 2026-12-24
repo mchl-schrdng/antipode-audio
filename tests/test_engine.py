@@ -35,6 +35,7 @@ class EngineTests(unittest.TestCase):
         report = self.engine.generate_sound("tone.wav", preset="tone", duration=1, frequency=440)
         by_note = self.engine.generate_sound("note-a4.wav", preset="tone", duration=1, note="A4")
         self.assertEqual((self.engine.workspace / "tone.wav").read_bytes(), (self.engine.workspace / "note-a4.wav").read_bytes())
+        self.assertEqual(by_note["spectral_centroid_hz"], report["spectral_centroid_hz"])
         self.assertAlmostEqual(report["spectral_centroid_hz"], 440.0, delta=0.5)
         self.assertEqual(report["stereo_balance"], 0.0)
         self.assertGreater(report["peak_time_seconds"], 0)
@@ -145,27 +146,50 @@ class EngineTests(unittest.TestCase):
                 self.engine.process_audio("bright-noise.wav", "bad-reverse.wav", reverse=bad_reverse)
         self.assertFalse((self.engine.workspace / "bad-reverse.wav").exists())
 
+    def test_analysis_includes_the_last_partial_block_without_counting_dc(self):
+        recipe = {"duration": 11, "layers": [
+            {"preset": "tone", "frequency": 1000, "start": 10.94, "duration": 0.06}
+        ]}
+        report = self.engine.render_recipe(recipe, "tail.wav")
+        self.assertAlmostEqual(report["spectral_centroid_hz"], 1000, delta=5)
+        dc = np.full((528000, 1), 0.25)
+        report = self.engine._write("dc.wav", dc, 48000)
+        self.assertIsNone(report["spectral_centroid_hz"])
+
+    def test_starter_recipes_reproduce_the_generated_pcm_in_both_channels(self):
+        for preset in PRESETS:
+            with self.subTest(preset=preset):
+                name = f"{preset}.wav"
+                starter = self.engine.generate_sound(name, preset=preset, duration=0.1, seed=17)
+                self.engine.render_recipe(starter["recipe"], f"copy-{name}")
+                mono, _ = self.engine._read(name)
+                stereo, _ = self.engine._read(f"copy-{name}")
+                np.testing.assert_array_equal(stereo, np.repeat(mono, 2, axis=1))
+
     def test_generate_sound_returns_editable_starter_recipe(self):
         default_report = self.engine.generate_sound("chime.wav", duration=0.2)
         self.assertEqual(default_report["recipe"], {
             "duration": 0.2,
             "seed": 0,
             "peak_db": -12.0,
-            "layers": [{"preset": "chime", "duration": 0.2, "frequency": 660.0}],
+            "layers": [{"preset": "chime", "duration": 0.2, "frequency": 660.0, "fade_in": 0, "fade_out": 0}],
+            "effects": {"fade_in": 0, "fade_out": 0},
         })
         by_note = self.engine.generate_sound("note.wav", preset="tone", duration=0.25, note="A4", level_db=-9, seed=17)
         self.assertEqual(by_note["recipe"], {
             "duration": 0.25,
             "seed": 17,
             "peak_db": -9,
-            "layers": [{"preset": "tone", "duration": 0.25, "note": "A4"}],
+            "layers": [{"preset": "tone", "duration": 0.25, "note": "A4", "fade_in": 0, "fade_out": 0}],
+            "effects": {"fade_in": 0, "fade_out": 0},
         })
         noise = self.engine.generate_sound("noise.wav", preset="noise", duration=0.2, frequency=500, seed=5)
         self.assertEqual(noise["recipe"], {
             "duration": 0.2,
             "seed": 5,
             "peak_db": -12.0,
-            "layers": [{"preset": "noise", "duration": 0.2}],
+            "layers": [{"preset": "noise", "duration": 0.2, "fade_in": 0, "fade_out": 0}],
+            "effects": {"fade_in": 0, "fade_out": 0},
         })
         # Every starter recipe renders directly via render_recipe and can be iterated on.
         for name, report in (("chime-r.wav", default_report), ("note-r.wav", by_note), ("noise-r.wav", noise)):

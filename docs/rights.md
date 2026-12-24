@@ -10,11 +10,10 @@ Antipode synthesizes waveforms and seeded noise using mathematical DSP. The
 repository contains no sample pack, recording scraped from the internet, model
 weights, training dataset, voice clone, or artist-specific model. The example JSON recipes
 render locally into the user’s audio workspace. The orbital logo was
-supplied by the project owner as an editable SVG; the bundled mark, icon and cover
-adapt its first animation frame. The site graphics remain editable vectors/code,
-and no downloaded font is required. Code and creative decisions were developed
-with AI coding assistance. This provenance record does not establish trademark
-clearance.
+supplied by the project owner as an editable SVG; the bundled icon and cover
+adapt its first animation frame, and no downloaded font is required. Code and
+creative decisions were developed with AI coding assistance. This provenance
+record does not establish trademark clearance.
 
 The host agent interprets the user's brief and chooses parameters. Antipode itself
 does not call a generative audio service. This removes sample/model licensing
@@ -25,7 +24,7 @@ possible user composition is legally exclusive or free of third-party rights.
 
 | Material | Terms |
 | --- | --- |
-| Original code, docs, site and vector artwork | [Apache-2.0](../LICENSE) |
+| Original code, docs and vector artwork | [Apache-2.0](../LICENSE) |
 | Example synthesis recipes | [CC0-1.0](../examples/LICENSE), only to the extent the contributors hold rights |
 | Python dependencies and bundled native libraries | Their own notices, listed in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) |
 | User-created output | Antipode claims no ownership or royalty and requires no attribution for the audio alone |
@@ -56,8 +55,6 @@ Preliminary public-source research found nearby existing uses:
 
 - [Antipodes Audio](https://antipodes.audio/) markets digital audio hardware and software.
 - Aion FX documents an [Antipode Vintage Fuzz](https://aionfx.com/app/files/docs/antipode_documentation.pdf) audio effect.
-- The developer already has a separate repository named `antipode`; this project
-  lives in `antipode-audio` and does not replace it.
 
 These findings are not a conclusion about infringement or registration. No complete
 search of pending, registered, unregistered, phonetic or visual marks has been
@@ -68,10 +65,9 @@ services (including software, audio tools and associated services). The
 and [WIPO availability guidance](https://www.wipo.int/en/web/madrid-system/check-availability)
 explain why an identical-name lookup alone is insufficient.
 
-The project owner's Vercel account controls `antipode.quest`. The domain was
-connected to the production listening room and verified over HTTPS on the review
-date. Domain control does not grant trademark rights. No domain purchase or
-trademark filing is part of this release.
+The project owner controls `antipode.quest`, which hosts the listening room over
+HTTPS. Domain control does not grant trademark rights, and no trademark filing is
+part of this release.
 
 ## Reproducibility and dependency review
 

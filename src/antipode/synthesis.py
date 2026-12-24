@@ -224,7 +224,7 @@ def effects(samples: np.ndarray, options: dict, seed: int) -> np.ndarray:
         feedback = options.get("delay_feedback", 0.35)
         dry = samples.copy()
         wet = np.zeros_like(samples)
-        # shortcut: 12 echoes bound render time; use a streaming delay for long-form audio.
+        # Cap at 12 echoes to keep render time bounded on short recipes.
         for repeat in range(1, min(12, (len(samples) - 1) // step) + 1):
             offset = repeat * step
             wet[offset:] += dry[:-offset, ::-1 if repeat % 2 else 1] * feedback**(repeat - 1)

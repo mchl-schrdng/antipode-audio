@@ -270,7 +270,8 @@ class AudioEngine:
         _bounded("level_db", level_db, -60, -1)
         checked_seed(seed)
         samples = synthesize(preset, duration, resolved_hz, seed) * 10 ** (level_db / 20)
-        layer: dict[str, object] = {"preset": preset, "duration": duration}
+        # synthesize already fades the voice. Replaying it must not add two more envelopes.
+        layer: dict[str, object] = {"preset": preset, "duration": duration, "fade_in": 0, "fade_out": 0}
         if preset != "noise":
             if note is not None:
                 layer["note"] = note
@@ -281,6 +282,7 @@ class AudioEngine:
             "seed": seed,
             "peak_db": level_db,
             "layers": [layer],
+            "effects": {"fade_in": 0, "fade_out": 0},
         }
         return {**self._write(output, samples, SAMPLE_RATE), "preset": preset, "seed": seed, "recipe": starter_recipe}
 
@@ -480,15 +482,13 @@ class AudioEngine:
         """
         samples, rate = self._read(source)
         peak = float(np.max(np.abs(samples)))
-        if len(samples) <= 524_288:
-            power = np.sum(np.abs(np.fft.rfft(samples, axis=0)) ** 2, axis=1)
-            frequencies = np.fft.rfftfreq(len(samples), 1 / rate)
-        else:
-            block = 16_384
-            trimmed = len(samples) - (len(samples) % block)
-            framed = samples[:trimmed].reshape(-1, block, samples.shape[1])
-            power = np.sum(np.abs(np.fft.rfft(framed, axis=1)) ** 2, axis=(0, 2))
-            frequencies = np.fft.rfftfreq(block, 1 / rate)
+        block = len(samples) if len(samples) <= 524_288 else 16_384
+        frequencies = np.fft.rfftfreq(block, 1 / rate)
+        power = np.zeros_like(frequencies)
+        # Split evenly so the last samples have context. Remove DC before zero-padding.
+        for chunk in np.array_split(samples, (len(samples) + block - 1) // block):
+            spectrum = np.fft.rfft(chunk - chunk.mean(axis=0), n=block, axis=0)
+            power += np.sum(np.abs(spectrum) ** 2, axis=1)
         power[0] = 0
         total_power = float(np.sum(power))
         channel_rms = np.sqrt(np.mean(samples**2, axis=0))

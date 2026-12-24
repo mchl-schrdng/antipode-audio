@@ -18,6 +18,14 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_openai_listing_title_and_subtitle_fit_public_submission_limits(self):
+        plugin = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
+        interface = plugin["extensions"]["com.openai"]["interface"]
+        for field in ("displayName", "shortDescription"):
+            with self.subTest(field=field):
+                self.assertTrue(interface[field].strip())
+                self.assertLessEqual(len(interface[field]), 30)
+
     def test_gemini_extension_reuses_the_bundled_runtime_and_skill(self):
         from antipode import __version__
 

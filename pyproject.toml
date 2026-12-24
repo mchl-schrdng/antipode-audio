@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "antipode-audio"
-version = "0.7.0"
+version = "0.7.1"
 description = "Local sound creation for AI coding agents."
 readme = "README.md"
 license = "Apache-2.0"
@@ -13,6 +13,7 @@ requires-python = ">=3.11"
 dependencies = ["mcp>=2,<3", "numpy>=2,<3"]
 
 [project.urls]
+Homepage = "https://antipode.quest"
 Source = "https://github.com/mchl-schrdng/antipode-audio"
 Issues = "https://github.com/mchl-schrdng/antipode-audio/issues"
 
@@ -22,3 +23,11 @@ antipode-mcp = "antipode.mcp_server:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/antipode"]
+
+[tool.hatch.build.targets.sdist]
+only-include = [
+    "src/antipode", "tests", "docs", "examples", "skills", "scripts", "assets", "integrations",
+    ".agents", ".claude-plugin", ".github", ".gitattributes", ".gitignore", ".python-version",
+    "uv.lock", "CONTRIBUTING.md", "SECURITY.md", "THIRD_PARTY_NOTICES.md",
+    "gemini-extension.json", "mcp.json", "mcp_config.json", "plugin.json",
+]

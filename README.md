@@ -208,7 +208,7 @@ uv run --locked antipode --workspace ./my-sounds analyze dark-horizon.wav
 
 ## Development & Continuous Integration
 
-Every push and pull request is verified across **Linux (Python 3.11 & 3.12)**, **macOS (Python 3.12)**, and **Windows (Python 3.12)** via [GitHub Actions](https://github.com/mchl-schrdng/antipode-audio/actions/workflows/check.yml):
+GitHub Actions checks pushes and maintainer pull requests across **Linux (Python 3.11 & 3.12)**, **macOS (Python 3.12)**, and **Windows (Python 3.12)** in the [check workflow](https://github.com/mchl-schrdng/antipode-audio/actions/workflows/check.yml).
 
 | Check | Scope |
 | :--- | :--- |

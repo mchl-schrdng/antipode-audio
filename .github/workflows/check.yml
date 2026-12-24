@@ -3,6 +3,7 @@ name: Check
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -23,6 +24,7 @@ jobs:
           - os: windows-latest
             python: '3.12'
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - name: Enforce solo-maintainer pull request policy
         if: github.event_name == 'pull_request' && github.event.pull_request.user.login != 'mchl-schrdng'
@@ -30,10 +32,16 @@ jobs:
           echo "::error::External pull requests are not accepted (see CONTRIBUTING.md). Please open an Issue instead."
           exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@94527f2e458b27549849d47d273a16bec83a01e9 # v7
         with:
           enable-cache: true
           python-version: ${{ matrix.python }}
+      - name: Verify the release tag
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: test "$GITHUB_REF_NAME" = "v$(uv version --short)"
       - run: uv sync --locked --python ${{ matrix.python }}
       - run: uv python install 3.12
       - run: uv run --locked --python 3.12 scripts/claude_mcp.py --help

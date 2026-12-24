@@ -43,7 +43,7 @@ Antipode does not vendor these packages in its source or wheel. Installers obtai
 
 ## Distribution boundaries
 
-The `uv.lock` file pins exact versions and artifacts. Python itself, uv, Git, the host coding agents and build tools are separately licensed products; they are not relicensed by Antipode. The plugin does not bundle third-party fonts, images, recordings or neural model weights.
+The `uv.lock` file also includes `pywin32` on Windows and `httpx2-jsfetch` on Emscripten. Python 3.11 uses NumPy 2.4.6 in place of the 2.5.4 build listed above. Python itself, uv, Git, the host coding agents and build tools are separately licensed products; they are not relicensed by Antipode. The plugin does not bundle third-party fonts, images, recordings or neural model weights.
 
 If distributing a frozen executable, container, wheelhouse or copied environment in future, collect all platform-specific notices and any source/offer obligations from that actual bundle. Do not treat this source-only inventory as clearance for a different distribution.
 

@@ -1,4 +1,5 @@
 import hashlib
+import io
 import importlib.util
 import json
 import os
@@ -7,6 +8,8 @@ import subprocess
 import tempfile
 import unittest
 import zipfile
+
+from scripts.check_distribution import check, check_member
 
 
 SPEC = importlib.util.spec_from_file_location("build_plugin", Path(__file__).resolve().parents[1] / "scripts/build_plugin.py")
@@ -34,6 +37,21 @@ class DistributionTests(unittest.TestCase):
         (self.root / "site/private.txt").write_text("private frontend", encoding="utf-8")
         subprocess.run(["git", "init", "--quiet", str(self.root)], check=True, capture_output=True)
         subprocess.run(["git", "add", "."], cwd=self.root, check=True, capture_output=True)
+
+    def test_archives_only_contain_tracked_sources_and_generated_metadata(self):
+        tracked = {"src/antipode/engine.py", "docs/guide.md"}
+        for archive, allowed, extra in (
+            ("pkg-1.tar.gz", "pkg-1/PKG-INFO", "pkg-1/docs/private.txt"),
+            ("pkg-1-py3-none-any.whl", "antipode/engine.py", "antipode/local.py"),
+            ("plugin.zip", "docs/guide.md", "docs/debug.log"),
+        ):
+            with self.subTest(archive=archive):
+                check_member(Path(archive), allowed, tracked)
+                with self.assertRaisesRegex(ValueError, "Untracked"):
+                    check_member(Path(archive), extra, tracked)
+        for name in (".env", "local/.env.production", "take.mov", "mix.wav", "cue.score.json"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                check(name, io.BytesIO())
 
     def test_reproducible_allowlist_and_native_manifest(self):
         first = packaging.build(self.root, self.root / "first")

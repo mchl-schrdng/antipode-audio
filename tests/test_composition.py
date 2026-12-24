@@ -22,7 +22,7 @@ class CompositionTests(unittest.TestCase):
 
     def test_offsets_pan_peak_and_file_duration(self):
         result = self.engine.render_recipe(self.recipe, "left.wav")
-        samples, rate = self.engine._read("left.wav")
+        samples, _ = self.engine._read("left.wav")
         self.assertEqual(samples.shape, (19200, 2))
         self.assertTrue(np.all(samples[:4800] == 0))
         self.assertTrue(np.all(samples[14400:] == 0))
@@ -236,7 +236,7 @@ class CompositionTests(unittest.TestCase):
         self.assertNotIn("recipe_path", plain)
         self.assertFalse((self.engine.workspace / "plain.json").exists())
 
-        # Standalone save_recipe=True in a nested folder writes <stem>.json matching Studio's convention.
+        # Standalone save_recipe=True in a nested folder writes <stem>.json matching Antipode Studio's convention.
         saved = self.engine.render_recipe(self.recipe, "nested/clip.wav", save_recipe=True)
         sidecar = self.engine.workspace / "nested/clip.json"
         self.assertEqual(saved["recipe_path"], str(sidecar))
@@ -248,7 +248,7 @@ class CompositionTests(unittest.TestCase):
         self.assertEqual((self.engine.workspace / "nested/clip.wav").read_bytes(),
                          (self.engine.workspace / "nested/replay.wav").read_bytes())
 
-        # Family member saves the resolved standalone recipe (Studio-compatible, no base/members keys).
+        # Family member saves the resolved standalone recipe (standalone-compatible, no base/members keys).
         family = {
             "base": {
                 "duration": 0.5, "seed": 23, "peak_db": -6,
